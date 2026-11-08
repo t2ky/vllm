@@ -132,11 +132,18 @@ def from_layer_logits_processor(
     lora_config: LoRAConfig,
     model_config: PreTrainedConfig | None = None,
 ) -> LogitsProcessorWithLoRA:
+    # A quantized lm_head (e.g. compressed-tensors int8) has no `weight`; take the
+    # dtype it computes in and the device of whatever tensors it holds instead.
+    if hasattr(lm_head, "weight"):
+        dtype, device = lm_head.weight.dtype, lm_head.weight.device
+    else:
+        dtype = lm_head.params_dtype
+        device = next(lm_head.parameters()).device
     ret = LogitsProcessorWithLoRA(
         layer,
         lm_head.embedding_dim,
-        lm_head.weight.dtype,
-        lm_head.weight.device,
+        dtype,
+        device,
         lm_head.get_sharded_to_full_mapping(),
     )
     ret.create_lora_weights(max_loras, lora_config, model_config)

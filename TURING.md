@@ -18,6 +18,7 @@ builds an image with all of it (see [Image](#image)).
 | 6 | CUDA decode attention for int8 KV | `VLLM_CUDA_DECODE_ATTN` (`0`, off) | `csrc/turing/decode_attn_sm75.cu`, `vllm/turing/cuda_attn.py`, `triton_attn.py` |
 | 7 | CUDA W4A16 / W8A16 GEMM for dense Marlin layers | `VLLM_CUDA_DENSE_W4` (`0`, off) | `csrc/turing/w4a16_sm75.cu`, `vllm/turing/cuda_w4.py`, `vllm/turing/dense_w4.py`, `marlin_utils.py` |
 | 8 | Triton W4A16 grouped GEMM for Marlin MoE | `VLLM_TRITON_MOE_W4` (`0`, off) | `vllm/turing/moe_w4k.py`, `vllm/turing/moe_w4.py`, `marlin_moe.py` |
+| 9 | Quantized embeddings for Qwen3.5, with LoRA enabled (not Turing-specific) | always | `vllm/model_executor/models/qwen3_5.py`, `vllm/lora/layers/vocab_parallel_embedding.py`, `vllm/lora/utils.py` |
 | - | Opt-in software pipelining in the Triton fork | `TRITON_TURING_PIPELINE` (`0`, off) | Triton fork |
 
 The numbers below were measured on RTX 2080 8 GB cards (driver 580, CUDA 13.0 image) unless noted.
@@ -148,6 +149,25 @@ batches without LoRA requests.
 - Pitfall: the kernels are JIT-compiled per shape/config on first use. The profile run and graph capture
   compile most of them, but the first requests after startup can still be slow; warm the server up before
   measuring or taking traffic (keeping the Triton cache directory across restarts also helps).
+
+## 9. Quantized embeddings for Qwen3.5 with LoRA (not Turing-specific)
+
+A compressed-tensors checkpoint can quantize `embed_tokens` (int4, looked up row by row) and `lm_head`
+(int8, Marlin) as well as the linear layers. Two things stopped such a Qwen3.5 checkpoint from loading:
+
+- `Qwen3_5Model` built `embed_tokens` without `quant_config` / `prefix`, so the packed weights had nowhere
+  to go (`There is no module or parameter named 'embed_tokens.weight_packed'`). It now passes both, as
+  Gemma 4 does.
+- With `--enable-lora`, `VocabParallelEmbeddingWithLoRA` wrapped the quantized embedding and read its
+  `weight`, which does not exist. It no longer claims quantized embeddings; the LoRA manager leaves the layer
+  unwrapped with a warning, and adapters that target the other layers load as before. (An adapter that
+  trains the embedding itself still needs an unquantized embedding.) `lm_head` is wrapped by
+  `LogitsProcessorWithLoRA`; `from_layer_logits_processor` took its dtype and device from `lm_head.weight`
+  and now falls back to `params_dtype` and the device of the layer's tensors.
+
+Qwen3.5-9B with LoRA on an RTX 3090 (`--gpu-memory-utilization 0.5`, `--max-num-seqs 32`, one LoRA slot):
+weights 7.60 -> 5.34 GiB and the KV cache 40,960 -> 125,486 tokens (only the 8 full-attention layers keep a
+KV cache, so the freed memory goes a long way). NLL and greedy outputs match the GPTQ checkpoint.
 
 ## Image
 

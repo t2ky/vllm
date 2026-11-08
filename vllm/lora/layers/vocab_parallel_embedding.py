@@ -10,6 +10,7 @@ from vllm.config.lora import LoRAConfig
 from vllm.model_executor.custom_op import maybe_get_oot_by_class
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead,
+    UnquantizedEmbeddingMethod,
     VocabParallelEmbedding,
 )
 from vllm.platforms import current_platform
@@ -123,8 +124,16 @@ class VocabParallelEmbeddingWithLoRA(BaseLayerWithLoRA):
             maybe_get_oot_by_class(VocabParallelEmbedding),
         )
         lm_head_classes = (ParallelLMHead, maybe_get_oot_by_class(ParallelLMHead))
-        return isinstance(source_layer, embedding_classes) and not isinstance(
-            source_layer, lm_head_classes
+        # A quantized embedding (e.g. compressed-tensors int4) has no `weight` to
+        # build the LoRA buffers from. Leave it unwrapped: the adapter can still
+        # target every other layer, and the manager skips it with a warning.
+        quantized = not isinstance(
+            getattr(source_layer, "quant_method", None), UnquantizedEmbeddingMethod
+        )
+        return (
+            isinstance(source_layer, embedding_classes)
+            and not isinstance(source_layer, lm_head_classes)
+            and not quantized
         )
 
     @property
