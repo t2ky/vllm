@@ -19,6 +19,7 @@ builds an image with all of it (see [Image](#image)).
 | 7 | CUDA W4A16 / W8A16 GEMM for dense Marlin layers | `VLLM_CUDA_DENSE_W4` (`0`, off) | `csrc/turing/w4a16_sm75.cu`, `vllm/turing/cuda_w4.py`, `vllm/turing/dense_w4.py`, `marlin_utils.py` |
 | 8 | Triton W4A16 grouped GEMM for Marlin MoE | `VLLM_TRITON_MOE_W4` (`0`, off) | `vllm/turing/moe_w4k.py`, `vllm/turing/moe_w4.py`, `marlin_moe.py` |
 | 9 | Quantized embeddings for Qwen3.5, with LoRA enabled (not Turing-specific) | always | `vllm/model_executor/models/qwen3_5.py`, `vllm/lora/layers/vocab_parallel_embedding.py`, `vllm/lora/utils.py` |
+| 10 | Quantized embeddings for Llama (not Turing-specific) | always | `vllm/model_executor/models/llama.py` |
 | - | Opt-in software pipelining in the Triton fork | `TRITON_TURING_PIPELINE` (`0`, off) | Triton fork |
 
 The numbers below were measured on RTX 2080 8 GB cards (driver 580, CUDA 13.0 image) unless noted.
@@ -168,6 +169,18 @@ A compressed-tensors checkpoint can quantize `embed_tokens` (int4, looked up row
 Qwen3.5-9B with LoRA on an RTX 3090 (`--gpu-memory-utilization 0.5`, `--max-num-seqs 32`, one LoRA slot):
 weights 7.60 -> 5.34 GiB and the KV cache 40,960 -> 125,486 tokens (only the 8 full-attention layers keep a
 KV cache, so the freed memory goes a long way). NLL and greedy outputs match the GPTQ checkpoint.
+
+## 10. Quantized embeddings for Llama (not Turing-specific)
+
+`LlamaModel` passed `quant_config` to `embed_tokens` but no `prefix` (`lm_head` gets one). The quantization
+config is matched by layer name, so a compressed-tensors target such as `re:.*\.embed_tokens$` never hit
+the embedding, it was built unquantized, and a checkpoint with an int4 embedding failed to load
+(`There is no module or parameter named 'embed_tokens.weight_packed' in LlamaModel`). It now passes
+`prefix=maybe_prefix(prefix, "embed_tokens")`. Models that reuse `LlamaModel` get the fix too.
+
+Several other models in v0.31.0 build their own embedding the same way (`quant_config` without `prefix`),
+e.g. `apertus`, `arcee`, `exaone`, `exaone4`, `exaone_moe`, `granite`, `granitemoeshared`, `hyperclovax`,
+`jais2`, `nemotron_nas`, `olmoe`, `step1`, `molmo`, `molmo2`. They are not changed here.
 
 ## Image
 

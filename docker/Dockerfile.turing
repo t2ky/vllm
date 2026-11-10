@@ -34,9 +34,11 @@ RUN MAX_JOBS=4 python3 -m vllm.turing._ext build /tmp/csrc-turing ${SITE}/vllm/t
 
 # 4. Model / LoRA fixes that are not Turing-specific (kept after step 3 so the CUDA build stays cached):
 #    Qwen3.5 passes quant_config to embed_tokens, LoRA leaves quantized embeddings unwrapped and
-#    takes the lm_head dtype/device without reading a weight a quantized lm_head does not have
+#    takes the lm_head dtype/device without reading a weight a quantized lm_head does not have;
+#    Llama passes prefix to embed_tokens so a quantized embedding is matched by name
 COPY vllm/model_executor/models/qwen3_5.py ${SITE}/vllm/model_executor/models/
 COPY vllm/lora/layers/vocab_parallel_embedding.py ${SITE}/vllm/lora/layers/
+COPY vllm/model_executor/models/llama.py ${SITE}/vllm/model_executor/models/
 COPY vllm/lora/utils.py ${SITE}/vllm/lora/
 
 RUN python3 -c "import triton, vllm; print('triton', triton.__version__, 'vllm', vllm.__version__)" \
