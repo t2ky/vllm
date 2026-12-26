@@ -26,6 +26,8 @@ if HAS_TRITON:
 
 from vllm import _custom_ops as ops
 
+from vllm.turing import cuda_lora
+
 from .punica_base import PunicaWrapperBase
 
 
@@ -56,6 +58,7 @@ class PunicaWrapperGPU(PunicaWrapperBase):
 
         self.lora_config = kwargs["lora_config"]
         self.max_loras = self.lora_config.max_loras
+        cuda_lora.warm(device)
 
         # Compute captured LoRA counts for cudagraph specialization.
         captured_lora_counts = get_captured_lora_counts(
@@ -253,6 +256,19 @@ class PunicaWrapperGPU(PunicaWrapperBase):
             "To minimize overhead, the buffer should be created by "
             ".add_lora_linear() instead of being passed in."
         )
+        add_inputs = kwargs.pop("add_inputs", True)
+        if add_inputs:
+            cuda_lora.lora_fused(
+                y,
+                x,
+                lora_a_stacked,
+                lora_b_stacked,
+                *self.token_mapping_meta.meta_args(
+                    x.size(0), self.lora_config.specialize_active_lora
+                ),
+                scale,
+            )
+            return
         r = lora_b_stacked[0].size(-1)
         # We set the buffer to be float32 by default, refer to:
         # https://github.com/triton-lang/triton/issues/1387
@@ -260,7 +276,6 @@ class PunicaWrapperGPU(PunicaWrapperBase):
         buffer = torch.empty(
             (len(output_slices), x.size(0), r), dtype=torch.float32, device=x.device
         )
-        add_inputs = kwargs.pop("add_inputs", True)
         self.add_shrink(
             buffer,  # type: ignore
             x,
@@ -304,40 +319,24 @@ class PunicaWrapperGPU(PunicaWrapperBase):
             **kwargs: Unused; accepted for compatibility with the base class signature.
 
         """
-        y_org = y
         y = y.view(-1, y.shape[-1])
         x = x.view(-1, x.shape[-1])
-        r = lora_b_stacked.size(-1)
 
         assert buffer is None, (
             "To minimize overhead, the buffer should be created by "
             ".add_lora_linear() instead of being passed in."
         )
-        # We set the buffer to be float32 by default, refer to:
-        # https://github.com/triton-lang/triton/issues/1387
-        # Note: buffer is zeroed inside the shrink op
-        buffer = torch.empty((x.size(0), r), dtype=torch.float32, device=x.device)
-
-        lora_shrink(
+        # One op for both kernels, see vllm.turing.cuda_lora
+        cuda_lora.lora_fused(
+            y,
             x,
             [lora_a_stacked],
-            buffer.unsqueeze(dim=0),
+            [lora_b_stacked],
             *self.prompt_mapping_meta.meta_args(
                 x.size(0), self.lora_config.specialize_active_lora
             ),
             scale,
         )
-
-        lora_expand(
-            buffer.unsqueeze(dim=0),
-            [lora_b_stacked],
-            y,
-            *self.prompt_mapping_meta.meta_args(
-                buffer.size(0), self.lora_config.specialize_active_lora
-            ),
-            add_inputs=True,
-        )
-        y = y.view_as(y_org)
 
     def apply_lora_full_linear(
         self,

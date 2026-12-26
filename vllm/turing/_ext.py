@@ -19,6 +19,7 @@ _LOADED: dict = {}
 SOURCES = {
     "cuda_attn_ext": "decode_attn_sm75.cu",
     "cuda_w4_ext": "w4a16_sm75.cu",
+    "cuda_lora_ext": "lora_fused_sm75.cu",
 }
 ARCH = "7.5+PTX"
 CUDA_FLAGS = ["-O3", "-lineinfo", "--expt-relaxed-constexpr"]
